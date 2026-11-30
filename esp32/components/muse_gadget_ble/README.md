@@ -678,7 +678,8 @@ Voice PE doesn't offer it yet.
   real `muse_audio_tx` core.
 
 - **Boost:** a board with a quiet speaker sets
-  `muse_board_t.speaker_boost_db10` (the StopWatch: +6.0 dB). Above half
+  `muse_board_t.speaker_boost_db10` (the StopWatch and the Waveshare S3
+  1.75C: +6.0 dB). Above half
   volume the decoded stream gets makeup gain, rising to that at 100, then a
   peak limiter (`mg_boost_t` in `mg_play.c`: instant attack, ~64 ms release)
   holds it under -4 dBFS, so a codec that adds a few dB of its own at the

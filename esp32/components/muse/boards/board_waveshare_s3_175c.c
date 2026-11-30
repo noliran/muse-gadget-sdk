@@ -386,6 +386,11 @@ static const muse_board_t s_board = {
     .aux_hint = { LV_ALIGN_CENTER, 153, 129 },
 #endif
     .frame_ms = 40,
+    /* A quiet speaker at full volume, as the StopWatch's: the ES8311 already
+     * runs +3.6 dB of digital gain at 100 (its driver's 3.3 V DAC into the
+     * 5 V amp), so the extra +6 dB is digital, ahead of the codec, on a
+     * musegadgets client's audio only, limited to -4 dBFS. */
+    .speaker_boost_db10 = 60,
     .init = init,
     .display_start = display_start,
     .display_lock = display_lock,
