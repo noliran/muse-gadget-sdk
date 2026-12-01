@@ -174,6 +174,9 @@ void muse_settings_set_sleep_s(int secs);
 void muse_settings_set_sleep_when_charged(bool always);
 muse_talk_mode_t muse_settings_talk_mode(void);
 void muse_settings_set_talk_mode(muse_talk_mode_t mode);
+/* Cue gain relative to the speaker volume: 0 disables cues; default 100. Saved locally. */
+int muse_settings_ptt_volume(void);
+void muse_settings_set_ptt_volume(int pct);
 /* The vibration motor's buzz at the talk threshold; a client's
  * haptics_enabled setting sets it too. Boards without a motor ignore it. */
 bool muse_settings_haptics(void);

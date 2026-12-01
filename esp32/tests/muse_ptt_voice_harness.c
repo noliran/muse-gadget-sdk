@@ -24,7 +24,21 @@
 #include "muse_wakeword_glue.h"
 static int turn_ended_calls;
 #define muse_wakeword_turn_ended() (void)(++turn_ended_calls)
+#include "sdkconfig.h"
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+#define CONFIG_MUSE_GADGET_BLE_LIVE_CALL 1
+#endif
 #include "muse_voice.c"
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+#undef CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+static bool test_ble_call_live;
+bool muse_call_active(void) { return test_ble_call_live; }
+bool muse_call_ended_within(int ms) { (void)ms; return false; }
+muse_call_phase_t muse_call_phase(int *seconds) { if (seconds) *seconds=0; return test_ble_call_live ? MUSE_CALL_LIVE : MUSE_CALL_NONE; }
+bool muse_subs_band_holds(void) { return false; }
+void muse_subs_talk_pause(bool on) { (void)on; }
+void muse_subs_talk_press(void) {}
+#endif
 #define TAG INPUT_TAG
 #define s_queue input_queue
 #include "muse_input.c"
@@ -217,6 +231,12 @@ void muse_hatch_status(muse_hatch_status_t *s) { s->state=ready?MUSE_HATCH_REACH
 void muse_hatch_set_resting(bool v) { (void)v; }
 void muse_audio_power(bool v) { (void)v; }
 void muse_audio_selftest(void) {}
+static int cue_counts[3];
+void muse_audio_ptt_record_tick(size_t *cursor) { if (!(*cursor)++) cue_counts[MUSE_PTT_RECORD_START]++; }
+void muse_audio_ptt_cue(muse_ptt_cue_t cue, bool (*active)(void)) {
+    if (!active || active()) cue_counts[cue]++;
+}
+void muse_audio_ptt_preview(int volume) { (void)volume; }
 void muse_audio_chirp(int v) { (void)v; }
 void muse_audio_write_end(void) {}   /* the speech chain's tail (hatch_reply) */
 void muse_audio_loopback_test(int v) { (void)v; }
@@ -1195,6 +1215,9 @@ int main(int argc,char **argv) {
         ring_script=true;
         bool received;
         assert(hatch_reply(&received, "Sending voice note")==(scenario==146 || scenario==147));
+        assert(cue_counts[MUSE_PTT_REPLY_START]==1);
+        assert(cue_counts[MUSE_PTT_END]==(scenario==143 || scenario==147));
+        assert(!cue_counts[MUSE_PTT_RECORD_START]);
         assert(ring_values[0]==0); /* Clear the previous recording's value. */
         assert(ring_values[1]==.2f && ring_values[2]==.2f); /* Revised estimate can't rewind. */
         assert(ring_values[3]==.99f && ring_values[4]==.99f); /* Next message keeps the ring near completion. */
@@ -1214,6 +1237,21 @@ int main(int argc,char **argv) {
         return 0;
     }
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
+    if (scenario==601 || scenario==602) {
+        /* User-held BLE capture must cue without consuming any extra mic reads;
+         * client-controlled capture has neither start nor end cue. */
+        client_ready = true;
+        test_ble_call_live = true;
+        assert(call_on());
+        up_at_frame = 20;
+        if (scenario==602) mg_audio_fail_at=20;
+        mg_turn(MG_ROUTE_BLE, scenario==602, false, false);
+        assert(cue_counts[MUSE_PTT_RECORD_START]==(scenario==601));
+        assert(cue_counts[MUSE_PTT_END]==(scenario==601));
+        assert(mg_frames==frame*MUSE_AUDIO_CHUNK);
+        assert(!cue_counts[MUSE_PTT_REPLY_START]);
+        return 0;
+    }
     if (scenario==51) {
         /* One reply stream per Live call (mgcommands.h): the face and the panel hold
          * follow audio playing, not the stream open. Open and silent between replies: no speaking face,

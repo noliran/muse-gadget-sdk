@@ -129,6 +129,7 @@ void muse_state_set_asleep(bool v) { (void)v; abort(); }
 void muse_ui_preview_brightness(int v) { (void)v; abort(); }
 void muse_ui_show_face(void) { abort(); }
 bool muse_ui_text_size_applies(void) { return true; }
+void muse_voice_request_ptt_preview(int volume) { (void)volume; }
 void muse_voice_request_chirp(void) { abort(); }
 esp_err_t muse_wifi_scan(void) { abort(); }
 esp_err_t esp_read_mac(uint8_t *mac, int type)
@@ -149,6 +150,9 @@ void muse_settings_set_wifi(const char *ssid, const char *pass)
  * whether each shows; opening one fails this focused test. */
 bool muse_settings_developer(void) { return false; }
 void muse_settings_set_developer(bool v) { (void)v; abort(); }
+static int s_ptt_volume = 100;
+int muse_settings_ptt_volume(void) { return s_ptt_volume; }
+void muse_settings_set_ptt_volume(int pct) { s_ptt_volume = pct; }
 bool muse_settings_haptics(void) { return true; }
 void muse_settings_set_haptics(bool v) { (void)v; abort(); }
 muse_talk_mode_t muse_settings_talk_mode(void) { return MUSE_TALK_BOTH; }

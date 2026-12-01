@@ -87,6 +87,7 @@ enum : ActionId {
     ACT_HATCH_TEST,
     ACT_BLE_SW,
     ACT_BLE_FORGET,
+    ACT_PTT_SOUNDS,
     ACT_SPK_SW,
     ACT_VOLUME,
     ACT_GAIN,
@@ -362,6 +363,7 @@ static bool s_ble_on;
 
 /* Sound. */
 static int s_volume, s_gain_db;
+static int s_ptt_volume;
 static bool s_speaker_on;
 
 /* Sleep. */
@@ -662,6 +664,10 @@ static void on_action(const ActionEvent &e, void *)
     case ACT_HATCH_TEST: muse_hatch_test(); break;
     case ACT_BLE_SW: muse_settings_set_ble_on(!muse_settings_ble_on()); break;
     case ACT_BLE_FORGET: muse_ble_forget_all(); break;
+    case ACT_PTT_SOUNDS:
+        muse_settings_set_ptt_volume(e.value * 5);
+        muse_voice_request_ptt_preview(muse_settings_ptt_volume());
+        break;
     case ACT_SPK_SW: muse_settings_set_speaker_on(!muse_settings_speaker_on()); break;
     case ACT_VOLUME:
         muse_settings_set_volume(e.value);
@@ -899,6 +905,10 @@ static void tick_ble(void)
 
 static void tick_sound(void)
 {
+    if (s_ptt_volume != muse_settings_ptt_volume()) {
+        s_ptt_volume = muse_settings_ptt_volume();
+        s_changed = true;
+    }
     set_flag(&s_speaker_on, muse_settings_speaker_on());
     int v = muse_settings_volume(), g = muse_settings_mic_gain() / 3 * 3;
     if (v != s_volume || g != s_gain_db) {
@@ -1116,6 +1126,8 @@ static void page_sound(Column &c)
         snprintf(v, sizeof(v), "%d%%", s_volume);
         /* Volume in 5% stops: twenty taps' worth along the bar. */
         slider(c, "Volume", v, 0, 20, s_volume / 5, ACT_VOLUME);
+        snprintf(v, sizeof(v), s_ptt_volume ? "%d%%" : "Off", s_ptt_volume);
+        slider(c, "PTT sounds", v, 0, 20, s_ptt_volume / 5, ACT_PTT_SOUNDS);
     }
     snprintf(v, sizeof(v), "%d dB", s_gain_db);
     slider(c, "Mic gain", v, 0, MUSE_MIC_GAIN_MAX / 3, s_gain_db / 3, ACT_GAIN);

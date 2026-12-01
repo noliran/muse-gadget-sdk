@@ -5122,11 +5122,13 @@ static void log_boost(void)
     }
 }
 
-static void speaker(const int16_t *pcm, size_t n)
+static bool speaker(const int16_t *pcm, size_t n)
 {
     if (!s_platform.speaker_write(pcm, n)) {
         vTaskDelay(pdMS_TO_TICKS(n * 1000 / MG_PLAY_OUT_RATE));   /* codecs off: keep the pace */
+        return false;
     }
+    return true;
 }
 
 /* The once-a-second playback line (mg_play_format_tick), and the stream's last one at its end, with
@@ -5216,6 +5218,27 @@ bool mg_ble_av_clock(uint32_t *frame, int32_t *pos_us)
     return false;
 }
 
+/* One player owns this token; the callback checks each cue chunk so a press,
+ * disconnect or replacement stream can take the speaker promptly. */
+static uint32_t s_cue_stream, s_cue_flush_seq;
+static bool playback_cue_current(void)
+{
+    mg_lock();
+    bool current = s_play.stream == s_cue_stream && s_play.flush_seq == s_cue_flush_seq &&
+                   s_play.state != MG_PLAY_IDLE;
+    mg_unlock();
+    return current;
+}
+
+static bool playback_cue_active(void)
+{
+    mg_lock();
+    bool active = s_play.stream == s_cue_stream && s_play.flush_seq == s_cue_flush_seq &&
+                  s_play.state != MG_PLAY_IDLE && !mg_proto_play_held(&s_proto);
+    mg_unlock();
+    return active;
+}
+
 static void player(void *arg)
 {
     (void)arg;
@@ -5232,6 +5255,9 @@ static void player(void *arg)
     uint32_t tick_underruns = 0, buffered = 0, held_us = 0, out_us = MG_PLAY_DEPTH_UNKNOWN;
     uint32_t live_us = 0, live_allow_us = 0, live_grown = 0, live_shrunk = 0, live_grown_seen = 0, live_shrunk_seen = 0;   /* the live depth (mg_play.h) */
     uint16_t queued = 0;
+    bool cue_ok = true;
+    bool cue_started = false;
+    int64_t cue_last_audio_us = 0;
     bool trim_playing = false;
     uint32_t flush_seen = 0, flush_seq = 0, flush_us = 0;   /* mg_stream_audio_flush (barge-in) */
     uint32_t gap_seen = 0, idle_seen = 0;   /* the stream's concealed gaps (repaid) and reply boundaries */
@@ -5250,6 +5276,7 @@ static void player(void *arg)
     for (;;) {
         mg_lock();
         mg_play_state_t state = s_play.state;
+        bool in_call = s_proto.call.state == mg_live_call_state_connecting || s_proto.call.state == mg_live_call_state_live || s_proto.call.pending;
         bool fresh = state != MG_PLAY_IDLE && (!dec || s_play.stream != stream);
         /* The adaptive start's move at this stream's start, logged with it. */
         const char *start_note = fresh ? s_play.start_note : NULL;
@@ -5355,7 +5382,12 @@ static void player(void *arg)
             if (start_note) {
                 ESP_LOGI(PLAY_TAG, "start threshold %lu ms (%s)", (unsigned long)start_ms, start_note);
             }
+            cue_ok = true;
+            cue_started = false;
+            cue_last_audio_us = 0;
             stream = new_stream;
+            s_cue_stream = stream;
+            s_cue_flush_seq = new_flush_seq;
             pp = new_pp;
             memset(&st, 0, sizeof(st));
             memset(&spk, 0, sizeof(spk));
@@ -5406,13 +5438,26 @@ static void player(void *arg)
                 mg_chain_discard(&chain);   /* a flush in the pause took the reply: the chain's part of it too */
             }
             nrewind = 0;
+            if (nfifo && !cue_started) {
+                cue_started = true;
+                cue_ok = true;
+                if (s_platform.speaker_cue) s_platform.speaker_cue(true, playback_cue_active);
+                if (!playback_cue_active()) {
+                    if (!playback_cue_current()) {
+                        nfifo = nrewind = 0;
+                        cue_started = false;
+                        mg_chain_discard(&chain);
+                    }
+                    continue;
+                }
+            }
             if (nfifo) {
                 boost(fifo, nfifo);
                 size_t padded = (nfifo + PLAY_CHUNK - 1) / PLAY_CHUNK * PLAY_CHUNK;
                 memset(fifo + nfifo, 0, (padded - nfifo) * sizeof(int16_t));
                 mg_chain_audio(&chain, fifo, padded);
                 mg_level_add(&spk, fifo, nfifo, speaker_muted());
-                speaker(fifo, padded);
+                if (!speaker(fifo, padded)) cue_ok = false;
                 nfifo = 0;
             }
             for (int i = 0; i < PLAY_TAIL_CHUNKS; i++) {
@@ -5420,7 +5465,11 @@ static void player(void *arg)
             }
             mg_lock();
             bool keep = s_play.done_keep;
-            mg_proto_stream_finished(&s_proto);
+            bool cue_end = keep && cue_ok && cue_started;
+            mg_unlock();
+            if (cue_end && s_platform.speaker_cue) s_platform.speaker_cue(false, playback_cue_active);
+            mg_lock();
+            if (s_play.stream == stream && s_play.flush_seq == s_cue_flush_seq) mg_proto_stream_finished(&s_proto);
             mg_unlock();
             play_tick(true, &st, 0, 0, &trim, &tick_underruns, &tick_t);
             log_stream(keep ? "keep" : "starved", &pp, &st, dec, &spk);
@@ -5438,6 +5487,10 @@ static void player(void *arg)
              * (no click), the rest goes, and the decoder starts over (nothing concealed); this pop's
              * frames, if any, came after the flush and play. */
             flush_seen = flush_seq;
+            s_cue_flush_seq = flush_seq;
+            cue_started = false;
+            cue_ok = true;
+            cue_last_audio_us = 0;
             if (nrewind) {
                 /* The touch-down already silenced the speaker (a hold's claim): none of it plays,
                  * not even a fade-out, which would put 5 ms of the reply back in the user's turn; nor the
@@ -5505,10 +5558,24 @@ static void player(void *arg)
         }
         if (nfifo >= PLAY_CHUNK) {
             size_t whole = nfifo / PLAY_CHUNK * PLAY_CHUNK;
+            if (!cue_started && n) {
+                cue_started = true;
+                cue_ok = true;
+                if (s_platform.speaker_cue) s_platform.speaker_cue(true, playback_cue_active);
+                if (!playback_cue_active()) {
+                    if (!playback_cue_current()) {
+                        nfifo = nrewind = 0;
+                        cue_started = false;
+                        mg_chain_discard(&chain);
+                    }
+                    continue;
+                }
+            }
             boost(fifo, whole);
             mg_chain_audio(&chain, fifo, whole);
             mg_level_add(&spk, fifo, whole, speaker_muted());
-            speaker(fifo, whole);
+            if (!speaker(fifo, whole)) cue_ok = false;
+            if (n) cue_last_audio_us = esp_timer_get_time();
             if (n) {
                 mg_lct_mark(MG_LCT_T6P_AUDIO_PLAYED);   /* a call's first reply audio (once per call) */
             }
@@ -5530,6 +5597,14 @@ static void player(void *arg)
             /* prebuffering at the start (mg_play counts it), or a stream with nothing to play */
             av_publish(false, 0, 0);   /* no reply audio: no clock for the picture */
             speaker(mg_chain_silence(&chain, silence, chain_scratch, PLAY_CHUNK), PLAY_CHUNK);
+        }
+        /* Concealment keeps writing silent chunks even in a long gap, so
+         * check the call boundary independently of the FIFO write branch. */
+        if (!n && in_call && cue_started && cue_last_audio_us &&
+            esp_timer_get_time() - cue_last_audio_us >= MG_PLAY_IDLE_US && playback_cue_active()) {
+            if (cue_ok && s_platform.speaker_cue) s_platform.speaker_cue(false, playback_cue_active);
+            cue_started = false;
+            cue_last_audio_us = 0;
         }
     }
 }

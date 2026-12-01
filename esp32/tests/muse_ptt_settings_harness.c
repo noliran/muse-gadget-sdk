@@ -23,6 +23,10 @@ static bool saved, value;
 static int commits, notices;
 /* Developer mode's key: stored only while it's on. */
 static bool dev_saved;
+static bool ptt_saved;
+static bool ptt_volume_saved;
+static uint8_t ptt_volume_value;
+static uint8_t ptt_value;
 static int closes;
 /* The mic gain's key. */
 static bool gain_saved;
@@ -39,6 +43,8 @@ esp_err_t nvs_open(const char *ns,nvs_open_mode_t mode,nvs_handle_t *h) {
 }
 esp_err_t nvs_get_u8(nvs_handle_t h,const char *key,uint8_t *v) {
     assert(h==1);
+    if(!strcmp(key,"ptt_volume") && ptt_volume_saved) { *v=ptt_volume_value; return ESP_OK; }
+    if(!strcmp(key,"ptt_sounds") && ptt_saved) { *v=ptt_value; return ESP_OK; }
     if(!strcmp(key,"voice_notes") && saved) { *v=value; return ESP_OK; }
     if(!strcmp(key,"developer") && dev_saved) { *v=1; return ESP_OK; }
     if(!strcmp(key,"mic_gain") && gain_saved) { *v=gain_value; return ESP_OK; }
@@ -56,6 +62,8 @@ esp_err_t nvs_get_u16(nvs_handle_t h,const char *key,uint16_t *v) { (void)h;(voi
 esp_err_t nvs_get_str(nvs_handle_t h,const char *key,char *v,size_t *n) { (void)h;(void)key;(void)v;(void)n;return ESP_FAIL; }
 esp_err_t nvs_set_u8(nvs_handle_t h,const char *key,uint8_t v) {
     assert(h==1);
+    if(!strcmp(key,"ptt_volume")) { ptt_volume_saved=true; ptt_volume_value=v; return ESP_OK; }
+    if(!strcmp(key,"ptt_sounds")) { ptt_saved=true; ptt_value=v; return ESP_OK; }
     if(!strcmp(key,"developer")) { assert(v==1); dev_saved=true; return ESP_OK; }
     if(!strcmp(key,"mic_gain")) { gain_saved=true; gain_value=v; ++gain_writes; return ESP_OK; }
     if(!strcmp(key,"volume")) { vol_saved=true; vol_value=v; ++vol_writes; return ESP_OK; }
@@ -248,5 +256,22 @@ int main(int argc,char **argv) {
     assert(!muse_settings_developer() && !dev_saved && closes==1);
     s.developer=false;
     assert(muse_settings_init()==ESP_OK && !muse_settings_developer());
+    assert(muse_settings_ptt_volume()==100);
+    ptt_saved=true; ptt_value=0;
+    assert(muse_settings_init()==ESP_OK && muse_settings_ptt_volume()==0);
+    ptt_value=1;
+    assert(muse_settings_init()==ESP_OK && muse_settings_ptt_volume()==100);
+    muse_settings_set_ptt_volume(37);
+    assert(ptt_volume_saved && ptt_volume_value==37);
+    s.ptt_volume=100;
+    assert(muse_settings_init()==ESP_OK && muse_settings_ptt_volume()==37);
+    muse_settings_set_ptt_volume(0);
+    assert(muse_settings_ptt_volume()==0);
+    s.ptt_volume=100;
+    assert(muse_settings_init()==ESP_OK && muse_settings_ptt_volume()==0);
+    muse_settings_set_ptt_volume(200);
+    assert(muse_settings_ptt_volume()==100);
+    muse_settings_set_ptt_volume(-5);
+    assert(muse_settings_ptt_volume()==0);
     return 0;
 }

@@ -47,6 +47,7 @@ static struct {
     uint16_t sleep_s;
     bool sleep_charged;   /* Display > Sleep when charged: true = Always (the default), false = Never */
     uint8_t talk;       /* muse_talk_mode_t */
+    uint8_t ptt_volume;
     bool haptics;       /* the motor's buzz at the talk threshold */
     bool developer;     /* Developer mode: off by default */
     uint8_t text_size;
@@ -65,6 +66,7 @@ static struct {
     .sleep_s = 120,   /* desk and dev boards: 2 min */
     .sleep_charged = true,
     .talk = MUSE_TALK_BUTTON,   /* "Button only" by default; boards without the choice ignore it */
+    .ptt_volume = 100,
     .haptics = true,
     .text_size = TEXT_SIZE_UNSET,
     .wifi_on = true,
@@ -193,6 +195,11 @@ esp_err_t muse_settings_init(void)
     if (nvs_get_u8(s_nvs, "sleep_chg", &b) == ESP_OK) {
         s.sleep_charged = b != 0;
     }
+    if (nvs_get_u8(s_nvs, "ptt_volume", &b) == ESP_OK) {
+        s.ptt_volume = b <= 100 ? b : 100;
+    } else if (nvs_get_u8(s_nvs, "ptt_sounds", &b) == ESP_OK) {
+        s.ptt_volume = b ? 100 : 0;   /* retain the previous toggle's mute */
+    }
     load_u8("talk", &s.talk);
     if (s.talk > MUSE_TALK_BUTTON) {
         s.talk = MUSE_TALK_BUTTON;
@@ -297,6 +304,13 @@ int muse_settings_brightness(void) { return s.brightness; }
 int muse_settings_sleep_s(void) { return s.sleep_s; }
 bool muse_settings_sleep_when_charged(void) { return s.sleep_charged; }
 muse_talk_mode_t muse_settings_talk_mode(void) { return (muse_talk_mode_t)s.talk; }
+int muse_settings_ptt_volume(void) { return s.ptt_volume; }
+void muse_settings_set_ptt_volume(int pct)
+{
+    s.ptt_volume = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    save_u8("ptt_volume", s.ptt_volume);
+}
+
 bool muse_settings_haptics(void) { return s.haptics; }
 
 void muse_settings_set_talk_mode(muse_talk_mode_t mode)

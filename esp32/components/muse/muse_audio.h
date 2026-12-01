@@ -105,7 +105,19 @@ float muse_audio_dbfs(const int16_t *mono, size_t frames);
 /* RMS of a buffer mapped to a 0..1 perceptual level. */
 float muse_audio_level(const int16_t *mono, size_t frames);
 
+typedef enum {
+    MUSE_PTT_RECORD_START,
+    MUSE_PTT_REPLY_START,
+    MUSE_PTT_END,
+} muse_ptt_cue_t;
+/* Called by the speaker owner. Optional active predicate is checked between
+ * chunks for prompt barge-in. This function never reads/discards microphone audio. */
+void muse_audio_ptt_cue(muse_ptt_cue_t cue, bool (*active)(void));
+/* Opening cue paced by the capture loop: cursor starts at zero; no mic reads. */
+void muse_audio_ptt_record_tick(size_t *cursor);
+
 /* Short UI chirp: rising for "go", falling for "done". */
+void muse_audio_ptt_preview(int volume);   /* transient 0..100 cue gain; does not save */
 void muse_audio_chirp(int rising);
 /* Two-note "ping" for a reply that just arrived. */
 void muse_audio_notify(void);

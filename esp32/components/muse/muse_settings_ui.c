@@ -1849,6 +1849,18 @@ static void on_photo_sw(lv_event_t *e)
 }
 #endif
 
+static lv_obj_t *s_ptt_volume_sl, *s_ptt_volume_val;
+static void on_ptt_volume(lv_event_t *e)
+{
+    int v = lv_slider_get_value(s_ptt_volume_sl);
+    set_val(s_ptt_volume_val, v ? "%d%%" : "Off", v);
+    if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
+        muse_settings_set_ptt_volume(v);
+    } else {
+        muse_voice_request_ptt_preview(v);
+    }
+}
+
 static void on_volume(lv_event_t *e)
 {
     int v = lv_slider_get_value(s_vol_sl);
@@ -1936,6 +1948,9 @@ static void build_sound_page(lv_obj_t *tile)
         lv_obj_set_flag(s_spk_mute, LV_OBJ_FLAG_HIDDEN,
                         !muse_vol_muted(muse_settings_speaker_on(), muse_settings_volume()));
         s_vol_sl = slider(list, "Volume", 0, 100, muse_settings_volume(), &s_vol_val, on_volume);
+        s_ptt_volume_sl = slider(list, "PTT sounds", 0, 100, muse_settings_ptt_volume(), &s_ptt_volume_val, on_ptt_volume);
+        set_val(s_ptt_volume_val, muse_settings_ptt_volume() ? "%d%%" : "Off", muse_settings_ptt_volume());
+        note(list, "Sounds when recording and replies start and end. Set to 0 to turn off.");
     }
     s_gain_sl = slider(list, "Mic gain", 0, MUSE_MIC_GAIN_MAX / 3, muse_settings_mic_gain() / 3, &s_gain_val, on_gain);
 
@@ -1973,6 +1988,11 @@ static void build_sound_page(lv_obj_t *tile)
 
 static void tick_sound(void)
 {
+    if (s_ptt_volume_sl && !lv_obj_has_state(s_ptt_volume_sl, LV_STATE_PRESSED)) {
+        int v = muse_settings_ptt_volume();
+        lv_slider_set_value(s_ptt_volume_sl, v, LV_ANIM_OFF);
+        set_val(s_ptt_volume_val, v ? "%d%%" : "Off", v);
+    }
 #if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY && CONFIG_MUSE_REALTIME_VOICE
     lv_obj_set_state(s_notes_sw, LV_STATE_CHECKED, muse_settings_voice_notes());
 #endif

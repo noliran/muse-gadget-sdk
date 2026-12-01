@@ -128,6 +128,9 @@ bool muse_settings_ble_on(void) { return s.ble_on; }
 void muse_settings_set_ble_on(bool on) { s.ble_on = on; }
 bool muse_settings_wifi_on(void) { return s.wifi_on; }
 void muse_settings_set_wifi_on(bool on) { s.wifi_on = on; }
+static int s_ptt_volume = 100;
+int muse_settings_ptt_volume(void) { return s_ptt_volume; }
+void muse_settings_set_ptt_volume(int pct) { s_ptt_volume = pct; }
 bool muse_settings_haptics(void) { return s.haptics; }
 void muse_settings_set_haptics(bool on) { s.haptics = on; sim_stubs_settings_writes++; }
 /* Developer mode, in RAM here; each write counted (a vibration test
@@ -154,6 +157,7 @@ void muse_battery_reset(void) {}
 muse_battery_level_t muse_battery_low_level(void) { return MUSE_BATTERY_LEVEL_OK; }
 bool muse_battery_drain(const muse_battery_t *b, int *rate10, int *full_h) { (void)b; (void)rate10; (void)full_h; return false; }
 float muse_voice_monitor_db(void) { return -60.0f; }
+void muse_voice_request_ptt_preview(int volume) { (void)volume; }
 void muse_voice_request_chirp(void) {}
 void muse_voice_set_monitor(bool on) { (void)on; }
 

@@ -713,6 +713,59 @@ float muse_audio_level(const int16_t *mono, size_t frames)
     return l < 0 ? 0 : (l > 1 ? 1 : l);
 }
 
+#include "muse_ptt_samples.h"
+
+static void ptt_cue_at(muse_ptt_cue_t cue, bool (*active)(void), int volume)
+{
+    if (volume <= 0 || !muse_settings_speaker_on() ||
+        muse_settings_volume() == 0 || muse_motion_quiet()) return;
+    const int16_t *pcm = cue == MUSE_PTT_RECORD_START ? ptt_outgoing :
+                         cue == MUSE_PTT_REPLY_START ? ptt_incoming : ptt_over;
+    size_t frames = cue == MUSE_PTT_RECORD_START ? sizeof(ptt_outgoing) / sizeof(int16_t) :
+                    cue == MUSE_PTT_REPLY_START ? sizeof(ptt_incoming) / sizeof(int16_t) :
+                    sizeof(ptt_over) / sizeof(int16_t);
+    int16_t scaled[MUSE_AUDIO_CHUNK];
+    if (volume > 100) volume = 100;
+    for (size_t off = 0; off < frames; off += MUSE_AUDIO_CHUNK) {
+        if (active && !active()) break;
+        size_t n = frames - off < MUSE_AUDIO_CHUNK ? frames - off : MUSE_AUDIO_CHUNK;
+        for (size_t i = 0; i < n; i++) scaled[i] = (int32_t)pcm[off + i] * volume / 100;
+        if (muse_audio_write(scaled, n) != ESP_OK) break;
+    }
+    muse_audio_write_end();
+
+}
+
+void muse_audio_ptt_cue(muse_ptt_cue_t cue, bool (*active)(void))
+{
+    ptt_cue_at(cue, active, muse_settings_ptt_volume());
+}
+
+void muse_audio_ptt_record_tick(size_t *cursor)
+{
+    const size_t frames = sizeof(ptt_outgoing) / sizeof(ptt_outgoing[0]);
+    if (*cursor >= frames) return;
+    int volume = muse_settings_ptt_volume();
+    if (volume <= 0 || !muse_settings_speaker_on() || muse_settings_volume() == 0 || muse_motion_quiet()) {
+        *cursor = frames;
+        return;
+    }
+    if (volume > 100) volume = 100;
+    size_t n = frames - *cursor;
+    if (n > MUSE_AUDIO_CHUNK) n = MUSE_AUDIO_CHUNK;
+    int16_t scaled[MUSE_AUDIO_CHUNK];
+    for (size_t i = 0; i < n; i++) scaled[i] = (int32_t)ptt_outgoing[*cursor + i] * volume / 100;
+    esp_err_t err = muse_audio_write(scaled, n);
+    *cursor += n;
+    if (err != ESP_OK) *cursor = frames;
+    if (*cursor == frames) muse_audio_write_end();
+}
+
+void muse_audio_ptt_preview(int volume)
+{
+    ptt_cue_at(MUSE_PTT_RECORD_START, NULL, volume);
+}
+
 void muse_audio_chirp(int rising)
 {
     enum { MS = 90, N = MUSE_AUDIO_RATE * MS / 1000 };

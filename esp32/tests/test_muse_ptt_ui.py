@@ -576,6 +576,11 @@ class StopWatchPTT(unittest.TestCase):
                 self.run_case('voice', scenario, ble=1)
                 self.run_case('voice', scenario, realtime=0, ble=1)
 
+    def test_ble_held_cues_preserve_all_capture_samples(self):
+        for scenario in (601, 602):
+            self.run_case('voice', scenario, ble=1)
+            self.run_case('voice', scenario, realtime=0, ble=1)
+
     def test_barge_in_mutes_the_reply_at_touch_down(self):
         # The barge-in echo rule: a talk
         # press during a reply mutes it at touch-down (the input task's post,

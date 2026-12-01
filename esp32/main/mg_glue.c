@@ -115,6 +115,10 @@ static bool haptics_on(void) {
     return muse_settings_haptics();
 }
 
+static void speaker_cue(bool start, bool (*active)(void)) {
+    muse_audio_ptt_cue(start ? MUSE_PTT_REPLY_START : MUSE_PTT_END, active);
+}
+
 static bool speaker_write(const int16_t *pcm, size_t frames) {
     // The mouth follows the audio, as it does for the Wi-Fi path's replies.
     muse_state_set_level(muse_settings_speaker_on() ? muse_audio_level(pcm, frames) : 0);
@@ -672,6 +676,7 @@ void mg_glue_start(void) {
         .mic_gain = mic_gain,
         .attention = attention,
         .speaker_write = speaker_write,
+        .speaker_cue = speaker_cue,
         .speaker_depth_us = speaker_depth_us,
         .speaker_clear = muse_audio_speaker_clear,   // the barge-in's touch-down (muse_audio_tx.h)
         .assistant_state = muse_voice_assistant_state,   // the face follows the turn

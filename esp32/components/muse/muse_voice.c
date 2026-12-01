@@ -358,6 +358,7 @@ static inline bool hands_free_off(void)
 static volatile bool s_monitor;
 static volatile float s_monitor_db = -100.0f;
 static volatile bool s_chirp;
+static atomic_int s_ptt_preview = -1;
 static volatile bool s_loopback;
 static volatile bool s_mp3test;
 static atomic_int s_call_view;
@@ -885,11 +886,13 @@ static bool s_capture_failed;
  * streams to Muse as it goes if it can.
  * If not, the note is kept in s_rec to send later, and streams from partway
  * if Muse comes within reach. Returns false if Muse failed the turn with no
- * kept note to fall back on (why says what failed). There is no start chirp:
- * anything played now would land on top of the first words.
+ * kept note to fall back on (why says what failed). The opening cue is paced
+ * by the capture loop so every microphone chunk still reaches the note.
  */
 static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t cap)
 {
+    size_t cue_cursor = 0;
+    bool opening_owed = barge_in && !seeded;
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     /* A hands-free turn takes the chunks this task already read past its
      * seed (the wake task trails it) before anything goes. If overload
@@ -1030,6 +1033,8 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
             at_release = n;
             stop_at = n + TAIL_FRAMES < MAX_FRAMES ? n + TAIL_FRAMES : MAX_FRAMES;
         }
+        if (opening_owed && !released && n - pre >= MIN_HELD_FRAMES) opening_owed = false;
+        if (!opening_owed && (!NOTE_TOGGLE || seeded)) muse_audio_ptt_record_tick(&cue_cursor);
     }
     if (hands_free_off()) {
         /* Listening was turned off: drop the note, abandon a streamed start. */
@@ -1081,6 +1086,13 @@ static void go_idle(const char *caption);
  * true if interrupted by a new press. *delivered: the VM has the note.
  * opening: the caption until there's a transcript or reply.
  */
+static bool reply_cue_active(void)
+{
+    muse_input_event_t ev;
+    return !atomic_load(&s_shutdown) &&
+           !(xQueuePeek(s_queue, &ev, 0) == pdTRUE && ev.type == MUSE_PTT_DOWN);
+}
+
 static bool hatch_reply(bool *delivered, const char *opening)
 {
     muse_wakeword_set_playback(true);   /* never trigger on Muse's own voice */
@@ -1093,7 +1105,7 @@ static bool hatch_reply(bool *delivered, const char *opening)
     char text[96];
     static char page[MUSE_CAPTION_MAX];
     char incomplete[sizeof(text)] = "";   /* DONE's reason a reply was cut short (#115) */
-    bool done = false, speaking = false, replied = false;
+    bool done = false, speaking = false, replied = false, output_ok = true;
     size_t played = 0;
     int progress_message = -1;
     int progress_logged = -1;
@@ -1120,12 +1132,8 @@ static bool hatch_reply(bool *delivered, const char *opening)
             case MUSE_HATCH_EV_REPLY:
 #if CONFIG_MUSE_REPLY_NOTIFY
                 if (!replied) {
-                    /* In place of a vibration motor: flash the screen and,
-                     * with the speaker on and the volume up, ping. */
+                    /* Keep the arrival flash; speech has its own PTT cue. */
                     muse_state_flash();
-                    if (muse_settings_speaker_on() && muse_settings_volume() > 0) {
-                        muse_audio_notify();
-                    }
                 }
 #endif
                 replied = *delivered = true;
@@ -1165,12 +1173,14 @@ static bool hatch_reply(bool *delivered, const char *opening)
         if (n) {
             atomic_store(&s_reply_waiting, false);
             if (!speaking) {
+                muse_audio_ptt_cue(MUSE_PTT_REPLY_START, reply_cue_active);
+                if (!reply_cue_active()) continue;
                 speaking = true;
                 muse_state_set_mode(MUSE_MODE_SPEAKING);
                 ESP_LOGI(TAG, "reply audio after %.2fs", (esp_timer_get_time() - t0) / 1e6);
             }
             muse_state_set_level(muse_audio_level(buf, n));
-            muse_audio_write(buf, n);
+            if (muse_audio_write(buf, n) != ESP_OK) output_ok = false;
             last_audio_us = esp_timer_get_time();
             played += n;
         } else if (done) {
@@ -1215,6 +1225,7 @@ static bool hatch_reply(bool *delivered, const char *opening)
     if (played) {
         muse_audio_write_end();   /* the speech chain's last 2 ms (a board with one; muse_audio.h) */
     }
+    if (played && output_ok && !incomplete[0]) muse_audio_ptt_cue(MUSE_PTT_END, reply_cue_active);
     muse_state_set_level(0);
     muse_wakeword_set_playback(false);
     ESP_LOGI(TAG, "muse reply: %.2fs of audio, %.2fs total", (double)played / MUSE_AUDIO_RATE,
@@ -1361,6 +1372,7 @@ typedef enum {
  */
 static toggle_t toggle_gate(bool barge_in)
 {
+    size_t cue_cursor = 0;
     s_settle = 0;
     s_pre_fill = 0;
     muse_mic_ring_set(true);
@@ -1405,6 +1417,7 @@ static toggle_t toggle_gate(bool barge_in)
             continue;
         }
         pre_put();
+        muse_audio_ptt_record_tick(&cue_cursor);
         muse_state_set_level(muse_audio_level(s_chunk, MUSE_AUDIO_CHUNK));
         captured += MUSE_AUDIO_CHUNK;
     }
@@ -1810,10 +1823,10 @@ static bool finish_note(void)
         bool fed = false, interrupted = false;
         delivered = false;
         if (s_live && s_sent == s_rec_n && !hands_free_off()) {
-            muse_hatch_turn_end();   /* before the chirp, which takes ~90 ms */
+            muse_hatch_turn_end();   /* send the final audio before the local end cue */
             fed = true;
         }
-        muse_audio_chirp(0);
+        muse_audio_ptt_cue(MUSE_PTT_END, NULL);
         if (s_live && !fed) {
             /* Muse is behind (still connecting, say): the rest from the kept note. */
             muse_state_set_mode(MUSE_MODE_THINKING);
@@ -1843,8 +1856,8 @@ static bool finish_note(void)
         return interrupted;
     }
 #endif
-    muse_hatch_turn_end();   /* before the chirp, which takes ~90 ms */
-    muse_audio_chirp(0);
+    muse_hatch_turn_end();   /* send the final audio before the local end cue */
+    muse_audio_ptt_cue(MUSE_PTT_END, NULL);
     return hatch_reply(&delivered, "Sending voice note");
 }
 
@@ -2394,6 +2407,7 @@ static void mg_turn(mg_route_t route, bool from_client, bool barge_in, bool wake
         go_idle(ble ? "Open Muse app" : "Couldn't record");
         return;
     }
+    size_t cue_cursor = 0;
     size_t n = 0;
     /* Capturing for the client (push-to-talk or its start_mic): the ring,
      * always (a released app's own pre-live start_mic too). */
@@ -2429,6 +2443,7 @@ static void mg_turn(mg_route_t route, bool from_client, bool barge_in, bool wake
             break;   /* the client went, stopped it, or the queue's full */
         }
         if (!from_client) {
+            muse_audio_ptt_record_tick(&cue_cursor);
             muse_state_set_progress((float)held / MAX_FRAMES);
             if (!released && got_event(MUSE_PTT_UP)) {
                 released = true;
@@ -2458,6 +2473,7 @@ static void mg_turn(mg_route_t route, bool from_client, bool barge_in, bool wake
     /* Push-to-talk passed the hold threshold before it got here: every
      * turn that reached the client is kept. */
     bool keep = true;
+    if (!from_client) muse_audio_ptt_cue(MUSE_PTT_END, NULL);
     mg_voice_end(keep);
     /* The bench guard (ptt.minrise): a held turn that never rose went nowhere. */
     bool unsent = ble && !from_client && mg_voice_turn_dropped();
@@ -2593,7 +2609,7 @@ static void voice_task(void *arg)
              * does the wake word opt-in. Not muse_wakeword_listening(): it
              * reads false while resting, and briefly after a reply until the
              * wake task applies playback off. */
-            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !client_playing() &&
+            bool rest = asleep && battery && !s_chirp && atomic_load(&s_ptt_preview) < 0 && !s_mp3test && !s_loopback && !client_playing() &&
                         !muse_wakeword_enabled();
 #if HOLD_NOTES
             /* A press goes first: send_held() leaves it queued and returns
@@ -2625,8 +2641,15 @@ static void voice_task(void *arg)
                 muse_state_wait_awake(s_waiting ? HELD_POLL_MS : REST_BACKSTOP_MS);
                 continue;
             }
-            if (s_chirp || s_mp3test || s_loopback) {
+            if (s_chirp || atomic_load(&s_ptt_preview) >= 0 || s_mp3test || s_loopback) {
                 claim_audio(true);
+            }
+            int ptt_preview = atomic_exchange(&s_ptt_preview, -1);
+            if (ptt_preview >= 0) {
+                muse_wakeword_set_playback(true);
+                muse_audio_ptt_preview(ptt_preview);
+                muse_wakeword_set_playback(false);
+                pre_reset();
             }
             if (s_chirp) {
                 s_chirp = false;
@@ -2977,6 +3000,12 @@ void muse_voice_set_monitor(bool on)
 float muse_voice_monitor_db(void)
 {
     return s_monitor_db;
+}
+
+void muse_voice_request_ptt_preview(int volume)
+{
+    atomic_store(&s_ptt_preview, volume < 0 ? 0 : volume > 100 ? 100 : volume);
+    muse_state_nudge();
 }
 
 void muse_voice_request_chirp(void)

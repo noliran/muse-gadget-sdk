@@ -113,6 +113,8 @@ typedef struct {
      * isn't offered.
      */
     bool (*speaker_write)(const int16_t *pcm, size_t frames);
+    /* Optional outside-call playback boundary cue; called by the player, unlocked. */
+    void (*speaker_cue)(bool start, bool (*active)(void));
     /*
      * The audio the output path holds after speaker_write returns (the I2S
      * DMA's buffers), in microseconds, for buffer_update's queued ms (A/V
