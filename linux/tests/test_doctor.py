@@ -364,6 +364,77 @@ def test_doctor_continues_after_failures_without_changing_saved_files(
     monkeypatch.setattr(doctor.network, "is_online", Mock(return_value=True))
     monkeypatch.setattr(doctor.tls, "trust_store_problem", Mock(return_value=None))
     monkeypatch.setattr(doctor.tls, "trust_store_warning", Mock(return_value=None))
+    monkeypatch.setattr(doctor, "PROC_DIR", tmp_path / "no-proc")
+    monkeypatch.setattr(doctor, "BLUEZ_CONF", tmp_path / "no-main.conf")
     results: tuple[doctor.CheckResult, ...] = doctor.run_checks()
-    assert [result["status"] for result in results] == ["FAIL", "OK", "FAIL", "WARN", "OK", "OK"]
+    assert [result["status"] for result in results] == [
+        "FAIL", "OK", "FAIL", "WARN", "WARN", "WARN", "OK", "OK"]
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
+def _fake_proc(root: Path, *commands: list[str]) -> Path:
+    for pid, args in enumerate(commands, start=100):
+        (root / str(pid)).mkdir(parents=True)
+        (root / str(pid) / "cmdline").write_bytes(b"\0".join(a.encode() for a in args) + b"\0")
+    (root / "self").mkdir(exist_ok=True)
+    return root
+
+
+@pytest.mark.parametrize("args,status", [
+    (["/usr/libexec/bluetooth/bluetoothd"], "WARN"),
+    (["/usr/libexec/bluetooth/bluetoothd", "--noplugin=battery"], "OK"),
+    (["/usr/libexec/bluetooth/bluetoothd", "--noplugin=sap,battery"], "OK"),
+    (["/usr/sbin/bluetoothd", "-P", "battery"], "OK"),
+    (["/usr/sbin/bluetoothd", "--noplugin", "sap"], "WARN"),
+    (["/usr/sbin/bluetoothd", "-Pbat*"], "OK"),
+    (["/usr/sbin/bluetoothd", "--noplugin=batteryx"], "WARN"),
+    (["/usr/sbin/bluetoothd", "-n", "--noplugin=battery", "-d"], "OK"),
+    (["/usr/sbin/bluetoothd", "--noplugin=sap, battery"], "OK"),
+    (["/usr/sbin/bluetoothd", "--noplugin", "sap battery"], "OK"),
+    (["/usr/sbin/bluetoothd", "--noplugin=sap", "-P", "battery"], "OK"),
+    (["bluetoothd", "-d"], "WARN"),
+])
+def test_bluez_battery_plugin_is_read_from_the_command_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], status: str,
+) -> None:
+    proc = _fake_proc(tmp_path / "proc", ["/usr/bin/bash"], args)
+    monkeypatch.setattr(doctor, "PROC_DIR", proc)
+    assert doctor.check_bluez_battery()["status"] == status
+
+
+def test_bluez_battery_warns_when_bluetoothd_is_not_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(doctor, "PROC_DIR", _fake_proc(tmp_path / "proc", ["/usr/bin/bash"]))
+    assert doctor.check_bluez_battery()["status"] == "WARN"
+
+
+def test_bluez_battery_warns_when_proc_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(doctor, "PROC_DIR", tmp_path / "missing")
+    assert doctor.check_bluez_battery()["status"] == "WARN"
+
+
+@pytest.mark.parametrize("conf,status", [
+    (None, "WARN"),
+    ("[General]\n#ExchangeMTU = 256\n[GATT]\n#ExchangeMTU = 517\n", "WARN"),
+    ("[GATT]\nExchangeMTU = 256\n", "OK"),
+    ("[GATT]\nExchangeMTU=200\n", "OK"),
+    ("[GATT]\nExchangeMTU = 517\n", "WARN"),
+    ("[GATT]\nExchangeMTU = 256\nExchangeMTU = 300\n", "WARN"),
+    ("[LE]\nExchangeMTU = 256\n[GATT]\nCache = always\n", "WARN"),
+    ("[GATT]\nExchangeMTU = lots\n", "WARN"),
+    ("[GATT]\r\nExchangeMTU = 256\r\n", "OK"),
+    ("  [GATT]\n\t ExchangeMTU   =   256  \n", "OK"),
+    ("# header\n\n[GATT]\n# comment\nCache = always\n\nExchangeMTU = 256\n\n[CSIS]\n", "OK"),
+    ("[GATT]\nExchangeMTU = 256\n[CSIS]\nExchangeMTU = 517\n", "OK"),
+])
+def test_bluez_mtu_reads_the_gatt_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conf: str | None, status: str,
+) -> None:
+    path = tmp_path / "main.conf"
+    if conf is not None:
+        path.write_text(conf, encoding="utf-8")
+    monkeypatch.setattr(doctor, "BLUEZ_CONF", path)
+    assert doctor.check_bluez_mtu()["status"] == status

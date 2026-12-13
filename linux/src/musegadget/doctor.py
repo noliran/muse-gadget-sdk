@@ -15,9 +15,11 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -213,6 +215,124 @@ def check_bluetooth() -> CheckResult:
             "hint": "Check bluetoothctl show and rfkill list before pairing; existing sessions use the network."}
 
 
+# Where running processes' command lines are read, and BlueZ's configuration.
+PROC_DIR = Path("/proc")
+BLUEZ_CONF = Path("/etc/bluetooth/main.conf")
+
+# The installer's configure_bluez sets this: the Muse Android app writes
+# (MTU - 3)-byte packets and Android refuses writes over 512 bytes.
+MAX_EXCHANGE_MTU = 256
+BLUEZ_DEFAULT_MTU = 517
+
+
+def _bluetoothd_args() -> list[list[str]] | None:
+    """The argument lists of running bluetoothd processes, or None if /proc can't be listed."""
+    try:
+        entries = list(PROC_DIR.iterdir())
+    except OSError:
+        return None
+    found: list[list[str]] = []
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:  # gone, or another account's process this one can't read
+            continue
+        args = raw.decode("utf-8", errors="replace").split("\0")
+        while args and not args[-1]:
+            args.pop()
+        if args and os.path.basename(args[0]) == "bluetoothd":
+            found.append(args)
+    return found
+
+
+def _excluded_plugins(args: list[str]) -> list[str]:
+    """The plugin patterns bluetoothd's -P/--noplugin options name."""
+    patterns: list[str] = []
+    for i, arg in enumerate(args[1:], start=1):
+        if arg.startswith("--noplugin="):
+            value = arg.split("=", 1)[1]
+        elif arg in ("-P", "--noplugin") and i + 1 < len(args):
+            value = args[i + 1]
+        elif arg.startswith("-P") and len(arg) > 2:
+            value = arg[2:]
+        else:
+            continue
+        # bluetoothd splits the list on commas and spaces (g_strsplit_set).
+        patterns.extend(name for name in re.split(r"[, ]+", value) if name)
+    return patterns
+
+
+def check_bluez_battery() -> CheckResult:
+    """Check that bluetoothd runs without its battery plugin, which drops iPhones during pairing."""
+    name = "BlueZ battery plugin"
+    running = _bluetoothd_args()
+    if running is None:
+        return {"name": name, "status": "WARN", "detail": "Could not list processes to find bluetoothd.",
+                "hint": "Check that /proc is mounted and readable."}
+    if not running:
+        return {"name": name, "status": "WARN",
+                "detail": "bluetoothd isn't running here, so its plugins weren't checked.",
+                "hint": "Start BlueZ before pairing. In a container, check the host's bluetoothd instead."}
+    # bluetoothd matches -P names as glob patterns (g_pattern_match_simple).
+    if all(any(fnmatch.fnmatchcase("battery", p) for p in _excluded_plugins(args)) for args in running):
+        return {"name": name, "status": "OK", "detail": "bluetoothd runs without its battery plugin.",
+                "hint": "Phones aren't asked to bond during pairing."}
+    return {"name": name, "status": "WARN",
+            "detail": "bluetoothd loads its battery plugin, so iPhones can disconnect seconds into pairing.",
+            "hint": "Run bash install.sh again, which starts bluetoothd with --noplugin=battery, "
+                    "or add that option yourself and restart bluetooth."}
+
+
+def _exchange_mtu(text: str) -> str | None:
+    """The ExchangeMTU value set in the [GATT] group of BlueZ's main.conf, or None."""
+    group: str | None = None
+    value: str | None = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            group = line[1:-1].strip()
+        elif group == "GATT" and "=" in line:
+            key, _, rest = line.partition("=")
+            if key.strip() == "ExchangeMTU":
+                value = rest.strip()  # the last one wins, as in GKeyFile
+    return value
+
+
+def check_bluez_mtu() -> CheckResult:
+    """Check BlueZ's ExchangeMTU, which the Muse Android app needs at 256 or lower to pair."""
+    name = "BlueZ MTU"
+    hint = (f"Set ExchangeMTU = {MAX_EXCHANGE_MTU} under [GATT] in {BLUEZ_CONF} "
+            "(bash install.sh does), then restart bluetooth.")
+    try:
+        text = BLUEZ_CONF.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        text = ""
+    except OSError as exc:
+        return {"name": name, "status": "WARN",
+                "detail": f"Could not read {BLUEZ_CONF} (OS error {exc.errno}).", "hint": hint}
+    value = _exchange_mtu(text)
+    if value is None:
+        return {"name": name, "status": "WARN",
+                "detail": f"ExchangeMTU isn't set, so BlueZ offers phones {BLUEZ_DEFAULT_MTU} bytes; "
+                          "the Muse Android app fails to pair above 512.",
+                "hint": hint}
+    try:
+        mtu = int(value)
+    except ValueError:
+        return {"name": name, "status": "WARN", "detail": "ExchangeMTU in [GATT] isn't a number.",
+                "hint": hint}
+    if mtu > MAX_EXCHANGE_MTU:
+        return {"name": name, "status": "WARN",
+                "detail": f"ExchangeMTU is {mtu}; the Muse Android app fails to pair above 512.",
+                "hint": hint}
+    return {"name": name, "status": "OK", "detail": f"ExchangeMTU is {mtu}.",
+            "hint": "Restart bluetooth after changing it; doctor reads the file, not the running daemon."}
+
+
 def check_network() -> CheckResult:
     """Use the setup TCP probe; this does not test TLS, credentials, or a VM session."""
     proxy: str | None = network.api_proxy()
@@ -271,7 +391,8 @@ def run_checks() -> tuple[CheckResult, ...]:
                  "hint": "Run sudo musegadget doctor on the Linux gadget itself."},)
     directory: Path = config.state_dir()
     return (check_pairing(directory), check_sdk_token(directory), check_service(),
-            check_bluetooth(), check_network(), check_trust_store())
+            check_bluetooth(), check_bluez_battery(), check_bluez_mtu(), check_network(),
+            check_trust_store())
 
 
 def format_check(result: CheckResult) -> str:
